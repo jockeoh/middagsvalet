@@ -1,9 +1,11 @@
-﻿import cors from "cors";
+import cors from "cors";
 import express, { NextFunction, Request, Response } from "express";
 import { buildShoppingList, Dish, generateWeeklyMenu, getSwapCandidates, normalizeUnit, swapMenuDish } from "@middagsvalet/shared";
 import { z } from "zod";
 import { db, PersistedDish } from "./db";
 import { hashPassword, randomId, randomToken, verifyPassword } from "./auth";
+
+import { dailyRouter } from "./daily";
 
 const app = express();
 app.use(cors());
@@ -140,6 +142,11 @@ const requireMembership = (userId: string, householdId: string): void => {
     throw new Error("FORBIDDEN");
   }
 };
+
+app.use("/api/households/:householdId/daily", requireAuth, (req,res,next)=>{
+  try { requireMembership((req as AuthedRequest).authUser.id,String(req.params.householdId)); next(); }
+  catch { res.status(403).json({error:"Du saknar åtkomst till hushållet."}); }
+}, dailyRouter(getAllDishes));
 
 const toDefaultPreferences = () => ({
   cuisines: ["italienskt", "asiatiskt"],
@@ -540,20 +547,24 @@ app.post("/api/review/:dishId/approve-with-edits", requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-app.post("/api/rate", (req, res) => {
+app.post("/api/rate", requireAuth, (req, res) => {
   const payload = ratingSchema.parse(req.body);
+  try { requireMembership((req as AuthedRequest).authUser.id,payload.householdId); }
+  catch { res.status(403).json({error:"Du saknar åtkomst till hushållet."});return; }
   db.prepare(
     "INSERT INTO rating_events (householdId, profileId, dishId, reaction, createdAt) VALUES (?, ?, ?, ?, ?)",
   ).run(payload.householdId, payload.profileId, payload.dishId, payload.reaction, new Date().toISOString());
   res.status(201).json({ ok: true });
 });
 
-app.get("/api/history/:householdId", (req, res) => {
+app.get("/api/history/:householdId", requireAuth, (req, res) => {
   const householdId = String(req.params.householdId);
+  try { requireMembership((req as AuthedRequest).authUser.id,householdId); }
+  catch { res.status(403).json({error:"Du saknar åtkomst till hushållet."});return; }
 
   const recent = db
     .prepare(
-      "SELECT dishId, reaction, createdAt FROM rating_events WHERE householdId = ? ORDER BY createdAt DESC LIMIT 30",
+      "SELECT profileId, dishId, reaction, createdAt FROM rating_events WHERE householdId = ? ORDER BY createdAt DESC LIMIT 30",
     )
     .all(householdId);
 

@@ -1,16 +1,38 @@
-﻿# Middagsvalet MVP
+# Middagsvalet
 
-Mobil-first app som hjälper hushåll att välja veckans middagar på cirka 3 minuter.
+En mobilanpassad svensk app för två personer som handlar i Karlskrona. Öppna hushållet för att se dagens middag. Under **Handla** finns en gemensam nettolista, lokala fynd och kostnaden för ett eventuellt extra stopp. Ranking och veckomeny finns under hushållets inställningar.
 
-## Product Brief
-- Problem: Beslutsstress kring vardagsmiddag, särskilt med barn och olika preferenser.
-- Mål: Maximera `family-fit score` snabbt, med låg friktion.
-- Primärt flöde:
-  1. Onboarding (<90 sek): hushåll, profiler, preferenschips.
-  2. Snabbranking: Like/Dislike/Skip i card stack.
-  3. Veckomeny: generera och byt rätt direkt.
-  4. Inköpslista: summerad, kategoriserad, markera "har hemma".
-- Sticky UX: sparar lokalt utan konto, visar favoriter/historik/undvik.
+## Prova lokalt
+
+Med Node 20.19+ eller senare LTS, npm och systemets byggverktyg för SQLite:
+
+```sh
+npm ci
+npm run seed
+npm run dev:api
+# I en annan terminal i samma katalog
+npm run dev:web
+```
+
+Öppna http://localhost:5173. Skapa ett konto och ett hushåll. Den andra personen kan ansluta med hushållets delningskod från sitt eget konto. För testdata kan du sätta `MIDDAGSVALET_DB` till en absolut sökväg i en befintlig katalog. Migrering och seed går att köra flera gånger. Fem redaktionella tvåportionsrecept läggs till om de saknas. Befintliga recept och hushåll behålls.
+
+## Vardagsflöden
+
+- **Idag** tillämpar tid, allergener och undvikna ingredienser, prioriterar färdiga rester och råvaror nära planeringsdatum och tar hänsyn till hushållets måltider och röster. Vid angivna allergener används de genomgångna startrecepten. Anteckna extra portioner när ni lagar mat. Om ni åt ute dras inga planerade råvaror av.
+- **Handla** visar middagsbehov efter ungefärligt lager samt väntade vardagsköp. Kvitton och frivilliga rättelser ger en prognos för när något kan ta slut. Inköpshorisonten är fyra dagar tills återkommande besök ger underlag. En bock på listan registrerar ingen lagerökning. Mängder kan rättas direkt från listan.
+- **Priser** kommer från ett begränsat urval hos [Matkollen](https://matkollen.nu/llms.txt). Prisadaptern kräver exakt lokal butik och fysisk försäljning i produktens prisobservation. Begränsad parallellitet, timeout och SQLite-cache gör att resten av appen kan användas när källan är otillgänglig. Se avläsningsdag, villkor och källänk i appen. Enstaka egna köp kan visas som daterade uppskattningar. Fullständigt sortiment, lagerevidens och personliga priser saknas.
+- **Kvitto** tar emot text, PNG/JPEG/WebP och textbaserad PDF. För bild/PDF behövs `tesseract` och `pdftotext` på API-serverns sökväg (Debian/Ubuntu: `tesseract-ocr tesseract-ocr-swe poppler-utils`). Ange `RECEIPT_OCR_LANG=swe+eng` om båda språkpaketen finns. Standard är engelska. Redigera storlek, antal, förvaring och betalt radbelopp innan du bekräftar. Text och bilder avläses lokalt hos API-servern. Endast godkända varurader, butik, datum och valfritt kvittonummer sparas. Två verkliga köp med annars identiska uppgifter kan skiljas med olika kvittonummer.
+- **Delning** använder en installerad webbapps delningsmottagare på kompatibla plattformar och kräver HTTPS eller localhost. Öppna källappens delningsmeny och välj Middagsvalet. Den delade filen mellanlagras i webbläsaren för granskning. Uppladdning och inklistring finns alltid. Ingen privat Kivra-/butikssynk eller betald tjänst ingår.
+- **Bunkring** jämför egna daterade radpriser på samma vara och dimension. Pris, uppskattad åtgång, tillgängligt lager, planeringshorisont och ledigt frysutrymme begränsar extra antal. För frostvaror behövs dokumenterad frysförvaring samt en uppskattning av lediga förpackningsplatser. Övriga rekommendationer kan användas med tomt lager.
+
+## Kontroll
+
+```sh
+npm run build
+npm test
+```
+
+Testerna omfattar beräkning av måltider, jämförbara kassar, medlemspris/flerköp, varuförbrukning, delade inköp, hushållens åtkomst och SQLite-migrering. API-testet startar en kortlivad HTTP-server med egen databas. Matkollen, OCR och telefonens delningsmeny används inte av de deterministiska testerna.
 
 ## Arkitektur
 - `apps/web`: React + Vite + TypeScript (mobil-first UI)
@@ -45,7 +67,7 @@ Mobil-first app som hjälper hushåll att välja veckans middagar på cirka 3 mi
 - I menyvyn finns `Byt rätt` (instant) och `Recept`-länk när `sourceUrl` finns
 
 ## Seeddata
-- `api/scripts/seed.ts` genererar 300 rätter till SQLite.
+- `api/scripts/seed.ts` lägger till fem startrecept för två portioner.
 - Fält enligt krav + tags `comfort`, `fresh`, `spicy`, `budget`.
 
 ## API-endpoints
@@ -67,30 +89,6 @@ Mobil-first app som hjälper hushåll att välja veckans middagar på cirka 3 mi
 - `GET /api/review/pending` (auth, osäkra recept i väntkö)
 - `POST /api/review/:dishId/approve` (auth, flytta till `main`)
 - `POST /api/review/:dishId/approve-with-edits` (auth, uppdatera ingrediensrader och flytta till `main`)
-
-## Kör lokalt
-```bash
-npm install
-npm run seed
-npm run dev:api
-npm run dev:web
-```
-- Webb: `http://localhost:5173`
-- API: `http://localhost:4000`
-
-## Snabb auth-exempel
-```bash
-curl -X POST http://localhost:4000/api/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"email":"demo@example.com","displayName":"Demo","password":"password123"}'
-```
-Använd returnerad `token` som `Authorization: Bearer <token>`.
-
-## Tester
-```bash
-npm test
-```
-Innehåller enhetstest för scoring, menygenerering och smart byte.
 
 ## Dataimport (Köket-samples)
 Förväntad default-fil är `api/data/koket-samples.json`.
@@ -119,8 +117,3 @@ Rapporter:
 - merge-kandidater f\u00f6r manuell/AI-klumpning: `api/data/ingredient_merge_candidates.json`
 - recept-v\u00e4nth\u00f6g: `api/data/recipe_review_queue.json`
 - auto-infererade m\u00e4ngdjusteringar: `api/data/ingredient_inferred_amounts.json`
-
-## Framtida utbyggnad
-- Delade hushåll med realtids-synk
-- Export av inköpslista till externa korgar (ICA/Willys) via adapterlager
-- Optional LLM-modul för substitutionsförslag och kort rätt-beskrivning baserat på seeddata

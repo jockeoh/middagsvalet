@@ -1,6 +1,6 @@
-﻿import { Dish, Household, SessionInfo, WeeklyMenu, ScoreContext } from "@middagsvalet/shared";
+import { Dish, Household, SessionInfo, WeeklyMenu, ScoreContext } from "@middagsvalet/shared";
 
-const API_BASE = "http://localhost:4000/api";
+const API_BASE = "/api";
 
 export interface BootstrapResponse {
   dishes: Dish[];
@@ -24,7 +24,7 @@ export interface HouseholdWithShareCode extends Household {
 
 export interface PendingReviewDish extends Dish {}
 
-const parseJson = async <T>(response: Response): Promise<T> => {
+export const parseJson = async <T>(response: Response): Promise<T> => {
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? "Request failed");
@@ -32,7 +32,7 @@ const parseJson = async <T>(response: Response): Promise<T> => {
   return response.json() as Promise<T>;
 };
 
-const authedFetch = async (token: string, path: string, init?: RequestInit): Promise<Response> => {
+export const authedFetch = async (token: string, path: string, init?: RequestInit): Promise<Response> => {
   const headers = new Headers(init?.headers ?? {});
   headers.set("Authorization", `Bearer ${token}`);
   if (!headers.has("Content-Type") && init?.body) {
@@ -132,13 +132,13 @@ export const updateHouseholdConfig = async (
   await parseJson<{ ok: boolean }>(response);
 };
 
-export const saveRating = async (payload: {
+export const saveRating = async (token:string, payload: {
   householdId: string;
   profileId: string;
   dishId: string;
   reaction: "like" | "dislike" | "skip";
 }): Promise<void> => {
-  const response = await fetch(`${API_BASE}/rate`, {
+  const response = await authedFetch(token, "/rate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

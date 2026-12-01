@@ -3,12 +3,13 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
+    "dev": "node --watch --import tsx src/server.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/server.js",
-    "migrate": "tsx scripts/migrate.ts",
-    "seed": "npm run migrate && tsx scripts/seed.ts",
-    "import:koket": "npm run migrate && tsx scripts/import-koket.ts"
+    "start": "node --import tsx src/server.ts",
+    "migrate": "node --import tsx scripts/migrate.ts",
+    "seed": "npm run migrate && node --import tsx scripts/seed.ts",
+    "import:koket": "npm run migrate && node --import tsx scripts/import-koket.ts",
+    "test": "node --import tsx --test test/*.test.mjs"
   },
   "dependencies": {
     "@middagsvalet/shared": "0.1.0",

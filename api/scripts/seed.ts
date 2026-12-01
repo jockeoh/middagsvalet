@@ -1,89 +1,96 @@
-﻿import { Dish } from "@middagsvalet/shared";
+import type { Dish, Ingredient } from "@middagsvalet/shared";
 import { db } from "../src/db";
 
-const cuisines = ["italienskt", "asiatiskt", "husman", "mexikanskt", "medelhav", "indiskt", "street"];
-const proteins = ["kyckling", "fisk", "nötkött", "vegetariskt", "fläsk"];
-const allergenPool = ["gluten", "laktos", "nötter", "ägg", "soja"];
-const moodTags: Array<Dish["tags"][number]> = ["comfort", "fresh", "spicy", "budget"];
-const ingredientCatalog = {
-  "Frukt&Gront": ["tomat", "lök", "morot", "paprika", "spenat", "potatis", "broccoli", "vitlök", "gurka", "zucchini"],
-  Mejeri: ["mjölk", "yoghurt", "smör", "ost", "creme fraiche"],
-  Skafferi: ["ris", "pasta", "bulgur", "krossade tomater", "kokosmjölk", "bönor", "linser"],
-  "Kott/Fisk": ["kycklingfilé", "lax", "nötfärs", "fläskfilé", "tofu"],
-  Kryddor: ["salt", "peppar", "paprikapulver", "spiskummin", "oregano", "chili"],
-} as const;
-
-const randomInt = (min: number, max: number) => Math.floor(Math.random() * (max - min + 1)) + min;
-const pick = <T>(arr: readonly T[]) => arr[randomInt(0, arr.length - 1)];
-
-const buildDish = (index: number): Dish => {
-  const cuisineA = pick(cuisines);
-  const cuisineB = pick(cuisines.filter((c) => c !== cuisineA));
-  const protein = pick(proteins);
-  const name = `${cuisineA} ${protein} bowl ${index + 1}`;
-  const timeMinutes = pick([15, 20, 25, 30, 35, 40, 45]);
-  const difficulty = timeMinutes <= 20 ? "easy" : timeMinutes <= 35 ? "medium" : "hard";
-  const kidFriendlyScore = randomInt(45, 95);
-
-  const allergens = allergenPool.filter(() => Math.random() < 0.2);
-
-  const ingredients: Dish["ingredients"] = [
-    {
-      name: pick(ingredientCatalog["Kott/Fisk"]),
-      amount: randomInt(300, 900),
-      unit: "g",
-      category: "Kott/Fisk",
-    },
-    {
-      name: pick(ingredientCatalog.Skafferi),
-      amount: randomInt(200, 600),
-      unit: "g",
-      category: "Skafferi",
-    },
-    {
-      name: pick(ingredientCatalog["Frukt&Gront"]),
-      amount: randomInt(1, 4),
-      unit: "st",
-      category: "Frukt&Gront",
-    },
-    {
-      name: pick(ingredientCatalog.Kryddor),
-      amount: randomInt(1, 4),
-      unit: "tsk",
-      category: "Kryddor",
-    },
-    {
-      name: pick(ingredientCatalog.Mejeri),
-      amount: randomInt(1, 3),
-      unit: "dl",
-      category: "Mejeri",
-    },
-  ];
-
+type Row = [string, number, string, Ingredient["category"]];
+function dish(
+  id: string,
+  title: string,
+  time: number,
+  rows: Row[],
+  steps: string,
+  allergens: string[] = [],
+  protein = "vegetariskt",
+): Dish {
   return {
-    id: `dish-${index + 1}`,
-    title: name,
-    sourceUrl: undefined,
-    cuisineTags: [cuisineA, cuisineB],
-    proteinTag: protein,
-    timeMinutes,
-    difficulty,
-    kidFriendlyScore,
-    ingredients,
-    instructionsShort: "Stek protein, koka bas, blanda med grönsaker och kryddor.",
+    id: "vardag-" + id,
+    title,
+    timeMinutes: time,
+    ingredients: rows.map(([name, amount, unit, category]) => ({
+      name,
+      amount,
+      unit,
+      category,
+    })),
+    instructionsShort: steps,
     allergens,
-    tags: [pick(moodTags), pick(moodTags.filter((tag) => tag !== moodTags[0]))],
-    imageUrl: `https://picsum.photos/seed/dish-${index + 1}/640/480`,
+    proteinTag: protein,
+    cuisineTags: ["husman"],
+    tags: ["budget"],
+    difficulty: "easy",
+    kidFriendlyScore: 65,
   };
-};
-
-const dishes = Array.from({ length: 300 }, (_, index) => buildDish(index));
-
-const removeAll = db.prepare("DELETE FROM dishes");
-removeAll.run();
-
+}
+const dishes = [
+  dish(
+    "linsgryta",
+    "Tomatgryta med röda linser och basmatiris",
+    25,
+    [
+      ["röda linser", 120, "g", "Skafferi"],
+      ["krossade tomater", 400, "g", "Skafferi"],
+      ["basmatiris", 140, "g", "Skafferi"],
+    ],
+    "Koka riset enligt förpackningen. Skölj linserna. Sjud dem med tomaterna och 3 dl vatten i 15–20 minuter tills de är mjuka. Smaka av och servera med riset.",
+  ),
+  dish(
+    "pasta",
+    "Spaghetti med tomat och morot",
+    20,
+    [
+      ["spaghetti", 180, "g", "Skafferi"],
+      ["krossade tomater", 400, "g", "Skafferi"],
+      ["morötter", 150, "g", "Frukt&Gront"],
+    ],
+    "Koka spaghettin. Riv morötterna grovt och sjud dem i tomaterna i tio minuter. Vänd ned pastan i såsen.",
+    ["gluten", "vete"],
+  ),
+  dish(
+    "omelett",
+    "Broccoliomelett för två",
+    15,
+    [
+      ["ägg", 4, "st", "Mejeri"],
+      ["broccoli", 200, "g", "Frukt&Gront"],
+    ],
+    "Dela broccolin smått. Sjud i lite vatten i en nonstickpanna i fem minuter. Häll av, vispa äggen och häll över. Tillaga under lock på låg värme tills äggen har stannat.",
+    ["ägg"],
+  ),
+  dish(
+    "potatis",
+    "Potatis- och morotssoppa",
+    30,
+    [
+      ["potatis", 500, "g", "Frukt&Gront"],
+      ["morötter", 200, "g", "Frukt&Gront"],
+      ["röda linser", 80, "g", "Skafferi"],
+    ],
+    "Tärna potatis och morötter. Skölj linserna. Sjud alltsammans i 7 dl vatten cirka 20 minuter tills allt är mjukt. Mixa om ni vill och smaka av.",
+  ),
+  dish(
+    "rispanna",
+    "Rispanna med ägg och broccoli",
+    25,
+    [
+      ["basmatiris", 140, "g", "Skafferi"],
+      ["ägg", 3, "st", "Mejeri"],
+      ["broccoli", 250, "g", "Frukt&Gront"],
+    ],
+    "Koka riset och låt små broccolibuketter sjuda med de sista fyra minuterna. Häll av. Rör ned vispade ägg i en varm nonstickpanna med riset tills de stannat.",
+    ["ägg"],
+  ),
+];
 const insert = db.prepare(`
-  INSERT INTO dishes (
+  INSERT OR IGNORE INTO dishes (
     id, title, sourceUrl, cuisineTags, mealType, proteinTag, timeMinutes, difficulty, kidFriendlyScore,
     ingredients, instructionsShort, allergens, tags, imageUrl, createdAt
   ) VALUES (
@@ -96,6 +103,8 @@ const tx = db.transaction((entries: Dish[]) => {
   for (const dish of entries) {
     insert.run({
       ...dish,
+      sourceUrl: null,
+      imageUrl: null,
       cuisineTags: JSON.stringify(dish.cuisineTags),
       mealType: "main",
       ingredients: JSON.stringify(dish.ingredients),

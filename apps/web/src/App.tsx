@@ -1,4 +1,5 @@
-﻿import { Dish, Household, Profile, SessionInfo, ShoppingList, WeeklyMenu } from "@middagsvalet/shared";
+import { Dish, Household, Profile, SessionInfo, ShoppingList, WeeklyMenu } from "@middagsvalet/shared";
+import { Everyday } from "./Everyday";
 import { useEffect, useMemo, useState } from "react";
 import {
   approvePendingDish,
@@ -22,18 +23,18 @@ import {
 } from "./api";
 import { clearState, loadState, LocalState, saveState } from "./storage";
 
-type Step = "onboarding" | "rank" | "menu" | "shopping" | "review";
+type Step = "today" | "onboarding" | "rank" | "menu" | "shopping" | "review";
 type Mode = "auth" | "household" | "app";
 type AuthMode = "login" | "register";
 
 const cuisines = ["italienskt", "asiatiskt", "husman", "mexikanskt", "medelhav", "indiskt"];
 const proteins = ["kyckling", "fisk", "nötkött", "vegetariskt", "fläsk"];
 const moodTags = ["comfort", "fresh", "spicy", "budget"];
-const allergens = ["gluten", "laktos", "nötter", "ägg", "soja"];
+const allergens = ["gluten", "mjölk", "laktos", "nötter", "ägg", "soja", "fisk", "jordnöt", "sesam", "selleri", "senap", "skaldjur"];
 
 const defaultProfiles: Profile[] = [
-  { id: "adult-1", name: "Vuxen", type: "adult", pickyLevel: 0, weight: 1 },
-  { id: "child-1", name: "Barn", type: "child", pickyLevel: 1, weight: 1 },
+  { id: "adult-1", name: "Vuxen 1", type: "adult", pickyLevel: 0, weight: 1 },
+  { id: "adult-2", name: "Vuxen 2", type: "adult", pickyLevel: 0, weight: 1 },
 ];
 
 const defaultState: LocalState = {
@@ -56,7 +57,7 @@ export function App() {
 
   const [mode, setMode] = useState<Mode>(persisted.token ? "household" : "auth");
   const [authMode, setAuthMode] = useState<AuthMode>("login");
-  const [step, setStep] = useState<Step>("onboarding");
+  const [step, setStep] = useState<Step>("today");
   const [token, setToken] = useState(persisted.token);
   const [user, setUser] = useState<SessionInfo["user"] | null>(persisted.user);
   const [households, setHouseholds] = useState<HouseholdListItem[]>([]);
@@ -67,6 +68,7 @@ export function App() {
   const [selectedCuisines, setSelectedCuisines] = useState<string[]>(["italienskt", "asiatiskt"]);
   const [selectedProteins, setSelectedProteins] = useState<string[]>(["kyckling", "vegetariskt"]);
   const [selectedMood, setSelectedMood] = useState<string[]>(["fresh", "budget"]);
+  const [avoidIngredients,setAvoidIngredients]=useState<string[]>([]);
   const [selectedAvoid, setSelectedAvoid] = useState<string[]>([]);
   const [maxTime, setMaxTime] = useState<15 | 30 | 45>(30);
   const [dinnersPerWeek, setDinnersPerWeek] = useState<3 | 4 | 5 | 6 | 7>(5);
@@ -104,6 +106,8 @@ export function App() {
     setSelectedCuisines(household.preferences.cuisines);
     setSelectedProteins(household.preferences.proteins);
     setSelectedAvoid(household.preferences.avoidAllergens);
+    setAvoidIngredients(household.preferences.avoidIngredients);
+    setStep("today");
     setSelectedMood(household.preferences.moodTags);
     setMaxTime(household.preferences.maxTimeMinutes);
     setDinnersPerWeek(household.preferences.dinnersPerWeek);
@@ -123,7 +127,7 @@ export function App() {
       .then(([me, owned]) => {
         setUser(me);
         setHouseholds(owned);
-        setMode(owned.length === 0 ? "household" : "household");
+        if (!activeHouseholdId) setMode("household");
       })
       .catch(() => {
         setToken("");
@@ -177,7 +181,7 @@ export function App() {
       cuisines: selectedCuisines,
       proteins: selectedProteins,
       avoidAllergens: selectedAvoid,
-      avoidIngredients: [],
+      avoidIngredients,
       maxTimeMinutes: maxTime,
       dinnersPerWeek,
       moodTags: selectedMood,
@@ -244,12 +248,12 @@ export function App() {
     try {
       const created = await createHousehold(token, {
         name: newHouseholdName,
-        initialProfiles: profiles,
+        initialProfiles: defaultProfiles.map(p=>({...p,id:crypto.randomUUID()})),
       });
       setActiveHouseholdId(created.householdId);
       const owned = await listHouseholds(token);
       setHouseholds(owned);
-      setStep("onboarding");
+      setStep("today");
       setMode("app");
     } catch (err) {
       setError((err as Error).message);
@@ -320,7 +324,7 @@ export function App() {
     setRecentDishIds((prev) => Array.from(new Set([currentCard.id, ...prev])).slice(0, 20));
     setRecentProteinTags((prev) => [currentCard.proteinTag, ...prev].slice(0, 20));
 
-    await saveRating({
+    await saveRating(token,{
       householdId: household.id,
       profileId,
       dishId: currentCard.id,
@@ -560,18 +564,7 @@ export function App() {
   return (
     <div className="app-shell">
       <header>
-        <p className="eyebrow">3 MIN DINNER FLOW</p>
-        <h1>Veckans meny utan friktion</h1>
-        {user ? <p>Inloggad som {user.displayName}</p> : null}
-        {mode === "app" ? (
-          <div className="steps">
-            <span data-active={step === "onboarding"}>1 Onboarding</span>
-            <span data-active={step === "rank"}>2 Snabbranking</span>
-            <span data-active={step === "menu"}>3 Meny</span>
-            <span data-active={step === "shopping"}>4 Inköp</span>
-            <span data-active={step === "review"}>5 Review</span>
-          </div>
-        ) : null}
+        <p className="eyebrow">KARLSKRONA</p><h1>Middagsvalet</h1>
       </header>
 
       {error ? <div className="error">{error}</div> : null}
@@ -639,26 +632,18 @@ export function App() {
 
       {mode === "app" && (
         <>
-          <section className="panel" style={{ marginBottom: "0.75rem" }}>
-            <p>
-              Hushåll: <strong>{householdName}</strong>
-              {households.find((item) => item.id === activeHouseholdId)?.shareCode
-                ? ` | Delningskod: ${households.find((item) => item.id === activeHouseholdId)?.shareCode}`
-                : ""}
-            </p>
-            <div className="actions">
-              <button onClick={() => setMode("household")}>Byt hushåll</button>
-              <button onClick={handleLogout}>Logga ut</button>
-              <button onClick={() => setStep("onboarding")}>Redigera onboarding</button>
-              <button onClick={() => void handleOpenReview()} disabled={loading}>
-                Review-kö
-              </button>
-            </div>
-          </section>
-
+          <details className="house-tools"><summary>{householdName} · hushåll och inställningar</summary>
+            <p>Delningskod {households.find(h=>h.id===activeHouseholdId)?.shareCode}</p><div className="row">
+              <button onClick={()=>setStep("today")}>Till Idag</button>
+              <button onClick={()=>setStep("onboarding")}>Preferenser och veckomeny</button>
+              <button onClick={()=>void handleOpenReview()}>Granska recept</button>
+              <button onClick={()=>setMode("household")}>Byt hushåll</button><button onClick={handleLogout}>Logga ut</button>
+            </div></details>
+          {step==="today" && <Everyday key={activeHouseholdId} token={token} household={household} dishes={allDishes} context={context}/>}
+          {step!=="today" && <button onClick={()=>setStep("today")}>Tillbaka till Idag</button>}
           {step === "onboarding" && (
             <section className="panel">
-              <h2>Onboarding (90 sek)</h2>
+              <h2>Hushållets preferenser</h2>
               <label>
                 Hushåll
                 <input value={householdName} onChange={(e) => setHouseholdName(e.target.value)} />
