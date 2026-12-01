@@ -8,3 +8,5 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <App />
   </React.StrictMode>,
 );
+
+if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/share-worker.js").catch(()=>{});

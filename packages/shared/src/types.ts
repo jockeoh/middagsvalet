@@ -46,6 +46,7 @@ export interface Dish {
   id: string;
   title: string;
   sourceUrl?: string;
+  servings?: number;
   cuisineTags: string[];
   proteinTag: string;
   timeMinutes: number;
