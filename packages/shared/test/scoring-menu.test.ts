@@ -24,7 +24,7 @@ const household: Household = {
 
 const dishes: Dish[] = [
   {
-    id: "d1",
+    id: "vardag-test-1",
     title: "Kycklingwok",
     cuisineTags: ["asiatiskt"],
     proteinTag: "kyckling",
@@ -37,7 +37,7 @@ const dishes: Dish[] = [
     tags: ["fresh"],
   },
   {
-    id: "d2",
+    id: "vardag-test-2",
     title: "Pad Thai",
     cuisineTags: ["asiatiskt"],
     proteinTag: "kyckling",
@@ -50,7 +50,7 @@ const dishes: Dish[] = [
     tags: ["spicy"],
   },
   {
-    id: "d3",
+    id: "vardag-test-3",
     title: "Pasta pesto",
     cuisineTags: ["italienskt"],
     proteinTag: "vegetariskt",
@@ -63,7 +63,7 @@ const dishes: Dish[] = [
     tags: ["budget"],
   },
   {
-    id: "d4",
+    id: "vardag-test-4",
     title: "Chicken tacos",
     cuisineTags: ["mexikanskt"],
     proteinTag: "kyckling",
@@ -76,7 +76,7 @@ const dishes: Dish[] = [
     tags: ["comfort"],
   },
   {
-    id: "d5",
+    id: "vardag-test-5",
     title: "Vegetarisk bowl",
     cuisineTags: ["asiatiskt"],
     proteinTag: "vegetariskt",
@@ -136,7 +136,7 @@ describe("smart swap", () => {
     const alternatives = getSwapCandidates(currentMenu, 2, dishes, household, context, { limit: 5 });
 
     expect(alternatives.length).toBeGreaterThan(0);
-    expect(alternatives.some((day) => day.dish.allergens.includes("nÃ¶tter"))).toBe(false);
+    expect(alternatives.some((day) => day.dish.allergens.includes("nötter"))).toBe(false);
 
     for (const option of alternatives) {
       const protein0 = currentMenu.dinners[0].dish.proteinTag;

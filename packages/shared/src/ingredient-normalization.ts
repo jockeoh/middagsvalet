@@ -254,6 +254,9 @@ const repairMojibake = (value: string): string =>
     .replace(/Â½/g, "½")
     .replace(/Â¾/g, "¾");
 
+export const cleanName = (value: string): string =>
+  value.normalize("NFKC").trim().toLocaleLowerCase("sv").replace(/\s+/g, " ");
+
 export const foldText = (value: string): string =>
   repairMojibake(value)
     .normalize("NFD")

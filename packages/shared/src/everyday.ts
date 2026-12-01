@@ -1,6 +1,14 @@
-import { forecasts, foodName, type Anchor, type Use } from "./consumption";
+import {
+  forecasts,
+  foodName,
+  type Anchor,
+  type Forecast,
+  type Use,
+} from "./consumption";
 import type { Dish, Household, ScoreContext } from "./types";
 import { scoreDishForHousehold } from "./scoring";
+import { cleanName } from "./ingredient-normalization";
+import { fitsHousehold } from "./dish-restrictions";
 
 export type Unit = "g" | "ml" | "st";
 export type Place = "Skafferi" | "Kyl" | "Frys";
@@ -113,8 +121,7 @@ export const daysBetween = (a: string, b: string) =>
   (Date.parse(b) - Date.parse(a)) / 86400000;
 export const shiftDay = (a: string, days: number) =>
   new Date(Date.parse(a) + days * 86400000).toISOString().slice(0, 10);
-export const cleanName = (s: string) =>
-  s.normalize("NFKC").trim().toLocaleLowerCase("sv").replace(/\s+/g, " ");
+export { cleanName };
 export const keyOf = (n: Pick<Need, "name" | "unit">) =>
   foodName(n.name) + "|" + n.unit;
 const units: Record<string, [Unit, number]> = {
@@ -168,6 +175,47 @@ export const current = (o: Offer, day: string) =>
   (!o.until || o.until >= day);
 export const usefulStock = (s: Stock, today: string) =>
   !s.until || s.until >= today;
+export function estimatedStock(
+  stock: Stock[],
+  predictions: Forecast[],
+  day: string,
+): Stock[] {
+  const remaining = new Map(
+    predictions.filter((p) => p.rate > 0).map((p) => [keyOf(p), p.estimate]),
+  );
+  // Earlier batches are consumed first. Allocate what remains to the freshest batches.
+  const usable = stock
+    .filter((s) => usefulStock(s, day))
+    .sort(
+      (a, b) =>
+        (b.until || "9999").localeCompare(a.until || "9999") ||
+        b.updated.localeCompare(a.updated),
+    );
+  return usable.flatMap((s) => {
+    const key = keyOf(s);
+    const limit = remaining.get(key);
+    if (limit === undefined) return [s];
+    const amount = Math.min(limit, s.amount);
+    remaining.set(key, limit - amount);
+    return amount > 0 ? [{ ...s, amount }] : [];
+  });
+}
+
+export function availableLeftovers(
+  state: DailyState,
+  dishId: string | undefined,
+  day: string,
+): Leftover[] {
+  return state.leftovers
+    .filter(
+      (l) =>
+        (!dishId || l.dishId === dishId) &&
+        l.portions > 0 &&
+        l.day <= day &&
+        daysBetween(l.day, day) <= 2,
+    )
+    .sort((a, b) => a.day.localeCompare(b.day));
+}
 export function netNeeds(
   dish: Dish | undefined,
   leftovers: boolean,
@@ -189,28 +237,9 @@ export function netNeeds(
   }
   return [...result.values()].filter((n) => n.amount > 0.001);
 }
-const allergyGroups = [
-  ["mjölk", "laktos", "mjölkprotein"],
-  ["gluten", "vete", "råg", "korn"],
-  ["ägg", "egg"],
-  ["soja", "sojabönor"],
-  ["nötter", "mandel", "hasselnöt", "valnöt", "cashewnöt", "pistagenöt"],
-  ["fisk", "lax", "torsk", "sej"],
-];
 export function eligibleDish(d: Dish, h: Household) {
-  const words = d.ingredients
-    .map((i) => cleanName(i.name))
-    .concat(d.allergens.map(cleanName));
-  const restricted = h.preferences.avoidAllergens
-    .map(cleanName)
-    .flatMap((a) => allergyGroups.find((g) => g.includes(a)) ?? [a]);
-  // Imported and old demo dishes do not have verified allergen completeness.
   return (
-    (!restricted.length || d.id.startsWith("vardag-")) &&
-    d.timeMinutes <= h.preferences.maxTimeMinutes &&
-    ![...restricted, ...h.preferences.avoidIngredients.map(cleanName)].some(
-      (a) => a && words.some((w) => w.includes(a)),
-    )
+    (!d.id.startsWith("koket-") || d.servings === 2) && fitsHousehold(d, h)
   );
 }
 export function dinners(
@@ -219,30 +248,76 @@ export function dinners(
   ctx: ScoreContext,
   state: DailyState,
   day: string,
+  offers: Offer[] = [],
 ) {
   const last = state.meals.slice(-4);
   const skipped =
     last.at(-1)?.kind === "outside" ? last.at(-1)?.dishId : undefined;
+  const offersByIngredient = new Map<string, Offer[]>();
+  for (const o of offers) {
+    if (
+      !o.deal ||
+      !current(o, day) ||
+      o.uncertain ||
+      o.pack <= 0 ||
+      (o.member && !state.settings.memberships.includes(o.chain))
+    )
+      continue;
+    const branded = { name: o.brand + " " + o.name, unit: o.unit };
+    for (const key of new Set([keyOf(o), keyOf(branded)])) {
+      const group = offersByIngredient.get(key);
+      if (group) group.push(o);
+      else offersByIngredient.set(key, [o]);
+    }
+  }
+  const quantities = new Map<string, number>();
+  const useSoon = new Map<string, Stock>();
+  for (const s of state.stock) {
+    if (!usefulStock(s, day) || s.amount <= 0) continue;
+    const key = keyOf(s);
+    quantities.set(key, (quantities.get(key) ?? 0) + s.amount);
+    if (s.until && daysBetween(day, s.until) <= 3) useSoon.set(key, s);
+  }
+  const leftoverPortions = new Map<string, number>();
+  for (const l of availableLeftovers(state, undefined, day)) {
+    leftoverPortions.set(
+      l.dishId,
+      (leftoverPortions.get(l.dishId) ?? 0) + l.portions,
+    );
+  }
   return dishes
     .filter((d) => eligibleDish(d, h) && !/^dish-\d+$/.test(d.id))
     .map((d) => {
-      const leftovers = state.leftovers.some(
-        (l) =>
-          l.dishId === d.id && l.portions >= 2 && daysBetween(l.day, day) <= 2,
-      );
-      const ingredients = d.ingredients.map(quantity);
-      const matches = state.stock.filter(
-        (s) =>
-          usefulStock(s, day) &&
-          s.amount > 0 &&
-          ingredients.some((i) => keyOf(i) === keyOf(s)),
-      );
-      const soon = matches.find(
-        (s) => s.until && daysBetween(day, s.until) <= 3,
-      );
+      const leftovers = (leftoverPortions.get(d.id) ?? 0) >= 2;
+      const ingredients = new Map<string, Need>();
+      for (const row of d.ingredients) {
+        const need = quantity(row);
+        const key = keyOf(need);
+        need.amount += ingredients.get(key)?.amount ?? 0;
+        ingredients.set(key, need);
+      }
+      const stockedIngredients = [...ingredients.keys()].filter((key) =>
+        quantities.has(key),
+      ).length;
+      const soon = [...ingredients.keys()]
+        .map((key) => useSoon.get(key))
+        .find(Boolean);
+      const deals = [...ingredients.entries()].filter(([key, ingredient]) => {
+        const missing = ingredient.amount - (quantities.get(key) ?? 0);
+        if (missing <= 0) return false;
+        return offersByIngredient.get(key)?.some((o) => {
+          const packs = Math.ceil(missing / o.pack);
+          if (Math.min(packs, o.limit ?? packs) < o.bundle) return false;
+          const cost = packCost(o, packs, true);
+          return (
+            cost !== null && (o.regular === null || cost < packs * o.regular)
+          );
+        });
+      });
       const score =
         scoreDishForHousehold(d, h, ctx).totalScore +
-        matches.length * 9 +
+        stockedIngredients * 9 +
+        Math.min(deals.length, 2) * 5 +
         (soon ? 28 : 0) +
         (leftovers ? 100 : 0) -
         (last.slice(-1)[0]?.dishId === d.id ? 35 : 0) +
@@ -255,14 +330,23 @@ export function dinners(
         ? "Två färdiga portioner finns i kylen."
         : soon
           ? "Använd " + soon.name + " medan den finns hemma."
-          : matches.length
-            ? matches.length + " ingredienser finns redan hemma."
-            : d.timeMinutes + " minuter och passar hushållets inställningar.";
+          : deals.length
+            ? "Lokalt erbjudande på " +
+              deals[0][1].name +
+              " som behövs till middagen."
+            : stockedIngredients
+              ? stockedIngredients +
+                (stockedIngredients === 1
+                  ? " ingrediens finns"
+                  : " ingredienser finns") +
+                " redan hemma."
+              : d.timeMinutes + " minuter och passar hushållets inställningar.";
       return { dish: d, leftovers, reason, score };
     })
     .sort(
       (a, b) =>
         Number(a.dish.id === skipped) - Number(b.dish.id === skipped) ||
+        Number(b.leftovers) - Number(a.leftovers) ||
         b.score - a.score ||
         a.dish.id.localeCompare(b.dish.id),
     );
@@ -276,8 +360,8 @@ export interface BasketItem {
 function matchesNeed(o: Offer, n: Need) {
   return (
     o.unit === n.unit &&
-    (foodName(o.name) === n.name ||
-      cleanName(o.brand + " " + o.name) === n.name)
+    (foodName(o.name) === foodName(n.name) ||
+      foodName(o.brand + " " + o.name) === foodName(n.name))
   );
 }
 export function basket(
@@ -367,26 +451,35 @@ export function stockUp(
   offers: Offer[],
   needs: Need[],
   day: string,
+  predictions = forecasts(state, day),
+  plannedItems = basket(needs, offers, state.settings, day).items,
 ) {
   let slots = state.settings.freezerSlots;
-  const advice: {
-    offer: Offer;
-    count: number;
-    freeze: number;
-    saving: number;
-    reason: string;
-  }[] = [];
-  const seen = new Set<string>();
-  for (const offer of offers
-    .filter((o) => o.deal && current(o, day) && !o.uncertain && o.pack > 0)
-    .sort(
-      (a, b) => a.price / a.bundle / a.pack - b.price / b.bundle / b.pack,
-    )) {
+  const plannedStores = new Set(plannedItems.map((i) => i.offer.store));
+  if (!plannedStores.size) plannedStores.add(state.settings.primary);
+  const byFood = new Map<string, Offer[]>();
+  for (const o of offers) {
+    if (
+      !o.deal ||
+      !current(o, day) ||
+      o.uncertain ||
+      !o.pack ||
+      (o.member && !state.settings.memberships.includes(o.chain))
+    )
+      continue;
+    const key = keyOf({
+      ...o,
+      name: [o.brand, o.name].filter(Boolean).join(" "),
+    });
+    const group = byFood.get(key);
+    if (group) group.push(o);
+    else byFood.set(key, [o]);
+  }
+  function candidate(offer: Offer, forecast: Forecast) {
     const product = cleanName(
       [offer.brand, offer.name].filter(Boolean).join(" "),
     );
-    const key = product + "|" + offer.unit;
-    if (seen.has(key)) continue;
+    const member = state.settings.memberships.includes(offer.chain);
     const history = state.receipts
       .filter((r) => r.day <= day)
       .flatMap((r) =>
@@ -396,9 +489,9 @@ export function stockUp(
       )
       .sort((a, b) => a.day.localeCompare(b.day));
     const dates = [...new Set(history.map((h) => h.day))];
-    if (dates.length < 3) continue;
+    if (dates.length < 3) return;
     const span = daysBetween(dates[0], dates[dates.length - 1]);
-    if (span < 2 || daysBetween(dates[dates.length - 1], day) > 60) continue;
+    if (span < 2 || daysBetween(dates[dates.length - 1], day) > 60) return;
     const rates = history
       .map((h) => h.paid / (h.pack * h.count))
       .sort((a, b) => a - b);
@@ -406,16 +499,15 @@ export function stockUp(
       (rates[Math.floor((rates.length - 1) / 2)] +
         rates[Math.floor(rates.length / 2)]) /
       2;
-    const forecast = forecasts(state, day).find(
-      (f) => f.unit === offer.unit && f.name === foodName(product),
-    );
-    if (!forecast?.rate) continue;
     const pace = forecast.rate;
     const place = history.at(-1)!.place;
     const home = forecast.estimate;
     const now = needs
       .filter((n) => matchesNeed(offer, n))
-      .reduce((v, n) => v + n.amount, 0);
+      .reduce((v, n) => {
+        const planned = plannedItems.find((i) => keyOf(i.need) === keyOf(n));
+        return v + (planned ? planned.packs * planned.offer.pack : n.amount);
+      }, 0);
     // Freezing suitability must be demonstrated by a previous purchase stored frozen.
     const freezable = history.some((h) => h.place === "Frys");
     const fresh = Math.max(
@@ -436,10 +528,13 @@ export function stockUp(
     );
     let count = 0,
       saving = 0;
-    const basePacks = Math.ceil(now / offer.pack),
-      member = state.settings.memberships.includes(offer.chain);
-    const baseCost = basePacks ? packCost(offer, basePacks, member) : 0;
-    if (baseCost === null) continue;
+    // The existing basket's discount only transfers when its packs are bought on this exact offer.
+    const sameOffer = plannedItems.filter((i) => i.offer === offer);
+    const basePacks = sameOffer.reduce((v, i) => v + i.packs, 0);
+    const baseCost = sameOffer.reduce((v, i) => v + i.cost, 0);
+    const stopCost = plannedStores.has(offer.store)
+      ? 0
+      : state.settings.stopCost;
     for (
       let n = 1;
       n <= max && n + basePacks <= (offer.limit ?? Infinity);
@@ -447,17 +542,17 @@ export function stockUp(
     ) {
       const total = packCost(offer, n + basePacks, member);
       if (total === null) continue;
-      const gain = Math.round(ref * offer.pack * n - (total - baseCost));
+      const gain = Math.round(
+        ref * offer.pack * n - (total - baseCost) - stopCost,
+      );
       if (gain > saving) {
         count = n;
         saving = gain;
       }
     }
-    if (!count) continue;
+    if (!count) return;
     const freeze = Math.max(0, count - fresh);
-    slots -= freeze;
-    seen.add(key);
-    advice.push({
+    return {
       offer,
       count,
       freeze,
@@ -470,8 +565,24 @@ export function stockUp(
         qty({ amount: pace, unit: offer.unit }) +
         "/dag, hemma " +
         qty({ amount: home, unit: offer.unit }) +
-        ".",
-    });
+        "." +
+        (stopCost
+          ? " Extra stopp på " + money(stopCost) + " är medräknat."
+          : ""),
+    };
+  }
+  const advice = [];
+  for (const forecast of predictions) {
+    const options = byFood.get(keyOf(forecast));
+    if (!options || !forecast.rate) continue;
+    // One consumption budget per food, including when multiple brands have separate price histories.
+    const best = options
+      .flatMap((o) => candidate(o, forecast) ?? [])
+      .sort((a, b) => b.saving - a.saving || a.count - b.count)[0];
+    if (best) {
+      advice.push(best);
+      slots -= best.freeze;
+    }
   }
   return advice;
 }

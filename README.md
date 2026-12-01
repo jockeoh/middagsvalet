@@ -14,11 +14,11 @@ npm run dev:api
 npm run dev:web
 ```
 
-Öppna http://localhost:5173. Skapa ett konto och ett hushåll. Den andra personen kan ansluta med hushållets delningskod från sitt eget konto. För testdata kan du sätta `MIDDAGSVALET_DB` till en absolut sökväg i en befintlig katalog. Migrering och seed går att köra flera gånger. Fem redaktionella tvåportionsrecept läggs till om de saknas. Befintliga recept och hushåll behålls.
+Öppna http://localhost:5173. Skapa ett konto och ett hushåll. Den andra personen kan ansluta med hushållets delningskod från sitt eget konto. För testdata kan du sätta `MIDDAGSVALET_DB` till en absolut sökväg i en befintlig katalog. Migrering och seed går att köra flera gånger. Redaktionella tvåportionsrecept läggs till om de saknas. Befintliga recept och hushåll behålls.
 
 ## Vardagsflöden
 
-- **Idag** tillämpar tid, allergener och undvikna ingredienser, prioriterar färdiga rester och råvaror nära planeringsdatum och tar hänsyn till hushållets måltider och röster. Vid angivna allergener används de genomgångna startrecepten. Anteckna extra portioner när ni lagar mat. Om ni åt ute dras inga planerade råvaror av.
+- **Idag** tillämpar tid, allergener och undvikna ingredienser, prioriterar färdiga rester och råvaror nära planeringsdatum och väger även in hushållets måltider, röster och aktuella lokala kampanjer på ingredienser som behöver köpas. Vid angivna allergener används de genomgångna startrecepten. Anteckna extra portioner när ni lagar mat. Om ni åt ute dras inga planerade råvaror av.
 - **Handla** visar middagsbehov efter ungefärligt lager samt väntade vardagsköp. Kvitton och frivilliga rättelser ger en prognos för när något kan ta slut. Inköpshorisonten är fyra dagar tills återkommande besök ger underlag. En bock på listan registrerar ingen lagerökning. Mängder kan rättas direkt från listan.
 - **Priser** kommer från ett begränsat urval hos [Matkollen](https://matkollen.nu/llms.txt). Prisadaptern kräver exakt lokal butik och fysisk försäljning i produktens prisobservation. Begränsad parallellitet, timeout och SQLite-cache gör att resten av appen kan användas när källan är otillgänglig. Se avläsningsdag, villkor och källänk i appen. Enstaka egna köp kan visas som daterade uppskattningar. Fullständigt sortiment, lagerevidens och personliga priser saknas.
 - **Kvitto** tar emot text, PNG/JPEG/WebP och textbaserad PDF. För bild/PDF behövs `tesseract` och `pdftotext` på API-serverns sökväg (Debian/Ubuntu: `tesseract-ocr tesseract-ocr-swe poppler-utils`). Ange `RECEIPT_OCR_LANG=swe+eng` om båda språkpaketen finns. Standard är engelska. Redigera storlek, antal, förvaring och betalt radbelopp innan du bekräftar. Text och bilder avläses lokalt hos API-servern. Endast godkända varurader, butik, datum och valfritt kvittonummer sparas. Två verkliga köp med annars identiska uppgifter kan skiljas med olika kvittonummer.
@@ -109,6 +109,7 @@ Normalisering vid import:
 - fuzzy-match med confidence score
 - fallback till unresolved-queue för låg säkerhet
 - metadata-rader som `Till servering`/`Topping` filtreras bort
+- vid känt portionsantal räknas ingrediensmängder om till två portioner. Importer med okänt portionsantal finns kvar i tidigare vyer
 - recept med osäkra nyckelmått (t.ex. `pasta 1 st`) flyttas till `pending_review` och visas inte i menyflödet
 
 Rapporter:

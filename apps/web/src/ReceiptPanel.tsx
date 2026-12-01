@@ -20,6 +20,8 @@ export function ReceiptPanel({ token, path, busy, save }: Props) {
     [draft, setDraft] = useState<DraftReceipt | null>(null);
   const [message, setMessage] = useState(""),
     [reading, setReading] = useState(false);
+  const [shareAttempt, setShareAttempt] = useState(0),
+    [canRetryShare, setCanRetryShare] = useState(false);
   function preview(text: string) {
     setRaw(text);
     const d = parseReceipt(text);
@@ -30,15 +32,16 @@ export function ReceiptPanel({ token, path, busy, save }: Props) {
         : "Inga varurader kunde tydas. Lägg till en rad eller ändra texten.",
     );
   }
-  async function read(file: File) {
+  async function read(file: File, active = () => true) {
     setReading(true);
     setMessage("");
     try {
       if (file.size > 8 * 1024 * 1024)
         throw new Error("Filen får vara högst 8 MB.");
       if (file.type === "text/plain" || /\.txt$/i.test(file.name)) {
-        preview(await file.text());
-        return;
+        const text = await file.text();
+        if (active()) preview(text);
+        return true;
       }
       const response = await authedFetch(token, path + "/file", {
         method: "POST",
@@ -46,11 +49,13 @@ export function ReceiptPanel({ token, path, busy, save }: Props) {
         body: file,
       });
       const result = await parseJson<{ text: string }>(response);
-      preview(result.text);
+      if (active()) preview(result.text);
+      return true;
     } catch (e) {
-      setMessage((e as Error).message);
+      if (active()) setMessage((e as Error).message);
+      return false;
     } finally {
-      setReading(false);
+      if (active()) setReading(false);
     }
   }
   useEffect(() => {
@@ -58,35 +63,41 @@ export function ReceiptPanel({ token, path, busy, save }: Props) {
       id = url.searchParams.get("delning");
     if (!id || !("caches" in window)) return;
     let active = true;
+    setCanRetryShare(false);
     void (async () => {
       const cache = await caches.open("middagsvalet-delning");
       const key = "/delat/" + encodeURIComponent(id);
       const r = await cache.match(key);
-      if (!active || !r) return;
-      if (Date.now() - Number(r.headers.get("x-created")) > 900000) {
+      if (!active) return;
+      if (!r || Date.now() - Number(r.headers.get("x-created")) > 900000) {
         await cache.delete(key);
+        if (!active) return;
+        url.searchParams.delete("delning");
+        history.replaceState(null, "", url);
         setMessage("Delningen har gått ut. Dela kvittot igen.");
         return;
       }
       const blob = await r.blob();
       if (!active) return;
-      await read(
+      const ok = await read(
         new File(
           [blob],
           r.headers.get("x-text") === "1" ? "kvitto.txt" : "kvitto",
           { type: blob.type },
         ),
+        () => active,
       );
-      await cache.delete(key);
-      url.searchParams.delete("delning");
-      history.replaceState(null, "", url);
+      if (active) setCanRetryShare(!ok);
     })().catch(() => {
-      if (active) setMessage("Delningen kunde inte öppnas. Välj filen nedan.");
+      if (active) {
+        setMessage("Delningen kunde inte öppnas. Försök igen eller välj en fil.");
+        setCanRetryShare(true);
+      }
     });
     return () => {
       active = false;
     };
-  }, [path, token]);
+  }, [path, token, shareAttempt]);
   function edit(i: number, patch: Partial<DraftLine>) {
     if (draft)
       setDraft({
@@ -133,6 +144,18 @@ export function ReceiptPanel({ token, path, busy, save }: Props) {
       setDraft(null);
       setRaw("");
       setMessage("Kvittot är behandlat. Se hushållets varor under Hemma.");
+      setCanRetryShare(false);
+      const url = new URL(location.href);
+      const id = url.searchParams.get("delning");
+      if (id) {
+        url.searchParams.delete("delning");
+        history.replaceState(null, "", url);
+        if ("caches" in window) {
+          void caches.open("middagsvalet-delning")
+            .then((cache) => cache.delete("/delat/" + encodeURIComponent(id)))
+            .catch(() => {});
+        }
+      }
     }
   }
   return (
@@ -158,6 +181,7 @@ export function ReceiptPanel({ token, path, busy, save }: Props) {
           Välj bild eller fil
           <input
             type="file"
+            disabled={busy || reading}
             accept="image/png,image/jpeg,image/webp,application/pdf,text/plain"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -170,6 +194,7 @@ export function ReceiptPanel({ token, path, busy, save }: Props) {
           Ta foto
           <input
             type="file"
+            disabled={busy || reading}
             accept="image/*"
             capture="environment"
             onChange={(e) => {
@@ -185,6 +210,11 @@ export function ReceiptPanel({ token, path, busy, save }: Props) {
         Kvittot kopplas till ett hushåll först när ni bekräftar.
       </small>
       <p role="status">{reading ? "Läser kvittot …" : message}</p>
+      {canRetryShare && (
+        <button disabled={reading || busy} onClick={() => setShareAttempt((n) => n + 1)}>
+          Läs den delade filen igen
+        </button>
+      )}
       {draft && (
         <>
           <h3>Granska kvittot</h3>

@@ -1,5 +1,6 @@
 ﻿import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   canonicalizeIngredientName,
@@ -14,6 +15,8 @@ type KoketSample = {
   id: string;
   sourceUrl: string;
   title: string;
+  servings?: unknown;
+  recipeYield?: unknown;
   proteinTag?: string;
   timeMinutes?: number;
   difficulty?: "easy" | "medium" | "hard";
@@ -22,6 +25,7 @@ type KoketSample = {
   instructionsShort?: string;
   tags?: string[];
   raw?: {
+    recipeYield?: unknown;
     totalTime?: string;
     recipeCuisine?: string;
     recipeInstructions?: string[];
@@ -60,6 +64,7 @@ const reviewQueueReportArg = args.get("reviewQueueReport");
 const reviewQueueReportFile = reviewQueueReportArg
   ? path.resolve(process.cwd(), reviewQueueReportArg)
   : path.resolve(dataDir, "recipe_review_queue.json");
+const inferredAmountReportFile = path.resolve(args.get("inferredAmountReport") ?? path.join(dataDir, "ingredient_inferred_amounts.json"));
 
 const dessertWords = ["kaka", "tårta", "glass", "dessert", "kladdkaka", "mousse", "paj", "cookie", "chokladboll", "våffla", "pannkaka", "overnight oats", "bakelse", "cheesecake"];
 const mainWords = ["gryta", "wok", "pasta", "soppa", "lasagne", "pizza", "burgare", "tacos", "sallad", "bowl", "kyckling", "lax", "färs", "middag", "ragu"];
@@ -364,18 +369,34 @@ const findMeasurementRiskReasons = (ingredients: Dish["ingredients"]): string[] 
   return Array.from(new Set(reasons));
 };
 
+// Recipe yield can also describe pieces, loaves or a range. Only a single
+// unambiguous serving count establishes a basis for a two-person dinner.
+function sourceServings(sample: KoketSample): number | undefined {
+  const values = [sample.servings, sample.recipeYield, sample.raw?.recipeYield]
+    .flat().filter((value) => value != null && value !== "");
+  const counts = values.map((value) => {
+    if (typeof value !== "number" && typeof value !== "string") return NaN;
+    const match = /^(\d+)\s*(?:portion(?:er)?|person(?:er)?|port\.?|pers\.?|servings?)?$/i.exec(String(value).trim());
+    return match ? Number(match[1]) : NaN;
+  });
+  const count = counts[0];
+  return Number.isSafeInteger(count) && count > 0 && counts.every((n) => n === count) ? count : undefined;
+}
+
 const toDish = (
   sample: KoketSample,
-  index: number,
+  recipeId: string,
 ): { dish: Dish; mealType: "main" | "dessert" | "other" | "pending_review" } => {
   const ingredientLines = (sample.ingredients ?? []).map((ing) => ing.raw ?? ing.name ?? "").filter(Boolean).slice(0, 30);
   const baseIngredients = ingredientLines.map(parseIngredient).filter(Boolean) as Dish["ingredients"];
 
   const mealType = detectMealType(sample);
   const timeMinutes = parseIsoDurationMinutes(sample.raw?.totalTime) ?? sample.timeMinutes ?? 30;
-  const recipeId = `koket-${index + 1}`;
   const resolved = resolveStaplePlaceholders(recipeId, sample.title, baseIngredients);
-  const ingredients = resolved.ingredients;
+  const servings = sourceServings(sample);
+  const ingredients = servings
+    ? resolved.ingredients.map((i) => ({ ...i, amount: i.amount * 2 / servings }))
+    : resolved.ingredients;
   const reviewReasons = [
     ...resolved.unresolvedReasons,
     ...findMeasurementRiskReasons(ingredients),
@@ -396,6 +417,7 @@ const toDish = (
       id: recipeId,
       title: sample.title,
       sourceUrl: sample.sourceUrl,
+      servings: servings ? 2 : undefined,
       cuisineTags: sample.raw?.recipeCuisine ? [String(sample.raw.recipeCuisine).toLowerCase()] : [],
       proteinTag: detectProtein(sample),
       timeMinutes: Math.max(10, Math.min(timeMinutes, 120)),
@@ -418,24 +440,33 @@ const run = () => {
 
   const raw = fs.readFileSync(inputFile, "utf8");
   const samples = JSON.parse(raw) as KoketSample[];
-  const mapped = samples.map(toDish);
-
   const insert = db.prepare(`
     INSERT INTO dishes (
-      id, title, sourceUrl, cuisineTags, mealType, proteinTag, timeMinutes, difficulty, kidFriendlyScore,
+      id, title, sourceUrl, servings, cuisineTags, mealType, proteinTag, timeMinutes, difficulty, kidFriendlyScore,
       ingredients, instructionsShort, allergens, tags, imageUrl, createdAt
     ) VALUES (
-      @id, @title, @sourceUrl, @cuisineTags, @mealType, @proteinTag, @timeMinutes, @difficulty, @kidFriendlyScore,
+      @id, @title, @sourceUrl, @servings, @cuisineTags, @mealType, @proteinTag, @timeMinutes, @difficulty, @kidFriendlyScore,
       @ingredients, @instructionsShort, @allergens, @tags, @imageUrl, @createdAt
     )
   `);
 
-  const tx = db.transaction((entries: typeof mapped) => {
-    if (replace) db.prepare("DELETE FROM dishes").run();
+  const tx = db.transaction(() => {
+    // Older imports used list positions as IDs. Keep their source links stable
+    // so reordering a file cannot change the meaning of recorded meals or votes.
+    const previous = db.prepare("SELECT id,sourceUrl FROM dishes WHERE id GLOB 'koket-*'").all() as
+      Array<{ id: string; sourceUrl: string | null }>;
+    const idsByUrl = new Map(previous.map((r) => [r.sourceUrl, r.id]));
+    if (replace) db.prepare("DELETE FROM dishes WHERE id GLOB 'koket-*'").run();
 
-    for (const entry of entries) {
+    for (const sample of samples) {
+      const source = sample.sourceUrl || sample.id;
+      if (!source) throw new Error("Importerat recept saknar källadress och id.");
+      const id = (sample.sourceUrl ? idsByUrl.get(sample.sourceUrl) : undefined) ??
+        "koket-" + createHash("sha256").update(source).digest("hex").slice(0, 24);
+      const entry = toDish(sample, id);
       insert.run({
         ...entry.dish,
+        servings: entry.dish.servings ?? null,
         cuisineTags: JSON.stringify(entry.dish.cuisineTags),
         mealType: entry.mealType,
         ingredients: JSON.stringify(entry.dish.ingredients),
@@ -446,7 +477,7 @@ const run = () => {
     }
   });
 
-  tx(mapped);
+  tx.immediate();
 
   const counts = db.prepare("SELECT mealType, COUNT(*) as count FROM dishes GROUP BY mealType").all() as Array<{
     mealType: string;
@@ -484,7 +515,6 @@ const run = () => {
     }))
     .filter((entry) => entry.variants.length > 1)
     .sort((a, b) => b.count - a.count);
-  const inferredAmountReportFile = path.resolve(dataDir, "ingredient_inferred_amounts.json");
 
   fs.writeFileSync(
     aliasReportFile,
@@ -566,7 +596,7 @@ const run = () => {
   const other = counts.find((c) => c.mealType === "other")?.count ?? 0;
   const pendingReview = counts.find((c) => c.mealType === "pending_review")?.count ?? 0;
 
-  console.log(`Imported ${mapped.length} recipes from ${path.basename(inputFile)}.`);
+  console.log(`Imported ${samples.length} recipes from ${path.basename(inputFile)}.`);
   console.log(`Meal types => main: ${mains}, dessert: ${desserts}, other: ${other}, pending_review: ${pendingReview}`);
   console.log(`Alias report => ${aliasReportFile}`);
   console.log(`Unresolved report => ${unresolvedReportFile}`);

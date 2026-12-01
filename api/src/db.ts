@@ -13,6 +13,7 @@ export interface PersistedDish {
   id: string;
   title: string;
   sourceUrl: string | null;
+  servings: number | null;
   cuisineTags: string;
   mealType?: string;
   proteinTag: string;

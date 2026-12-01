@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  availableLeftovers,
   basket,
   cleanName,
   current,
@@ -8,6 +9,7 @@ import {
   dinners,
   eachPrice,
   emptyDay,
+  estimatedStock,
   forecasts,
   keyOf,
   localDay,
@@ -47,6 +49,7 @@ type Market = {
   refreshing: boolean;
   failed: boolean;
 };
+const noOffers: Offer[] = [];
 const textError = (e: unknown) =>
   e instanceof Error ? e.message : "Kunde inte läsa hushållet.";
 const num = (n: number) =>
@@ -85,7 +88,7 @@ export function Everyday({
     [search, setSearch] = useState(""),
     [showFinds, setShowFinds] = useState(8);
   const inFlight = useRef(false),
-    retry = useRef<{ body: string; id: string } | null>(null);
+    pendingCommands = useRef(new Map<string, string>());
   const path = "/households/" + household.id + "/daily";
   function adopt(s: DailyState) {
     setState((prev) => (s.version >= prev.version ? s : prev));
@@ -110,8 +113,9 @@ export function Everyday({
       window.removeEventListener("focus", poll);
     };
   }, [token, path]);
+  const needsMarket = tab === "Idag" || tab === "Handla";
   useEffect(() => {
-    if (tab !== "Handla") return;
+    if (!needsMarket) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function load() {
@@ -123,8 +127,14 @@ export function Everyday({
           setMarket(m);
           if (m.refreshing) timer = setTimeout(load, 2500);
         }
-      } catch (e) {
-        if (active) setMessage(textError(e));
+      } catch {
+        if (active)
+          setMarket((previous) => ({
+            offers: previous?.offers ?? [],
+            fetched: previous?.fetched ?? null,
+            refreshing: false,
+            failed: true,
+          }));
       }
     }
     void load();
@@ -132,29 +142,34 @@ export function Everyday({
       active = false;
       clearTimeout(timer);
     };
-  }, [tab, path, token]);
+  }, [needsMarket, path, token]);
   async function command(action: object, success: string) {
     if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);
     setMessage("");
-    const body = JSON.stringify({ version: state.version, action });
-    if (retry.current?.body !== body)
-      retry.current = { body, id: crypto.randomUUID() };
     try {
+      const key = JSON.stringify(action);
+      let body = pendingCommands.current.get(key);
+      if (!body) {
+        // A household poll can advance the version after the server saved a command
+        // whose response was lost. Retry that command with its original ID and version.
+        body = JSON.stringify({ id: crypto.randomUUID(), version: state.version, action });
+        pendingCommands.current.set(key, body);
+      }
       const r = await authedFetch(token, path, {
         method: "POST",
-        body: JSON.stringify({ ...JSON.parse(body), id: retry.current.id }),
+        body,
       });
       if (r.status === 409) {
+        pendingCommands.current.delete(key);
         adopt(await parseJson<DailyState>(await authedFetch(token, path)));
-        retry.current = null;
       }
       const result = await parseJson<{ state: DailyState; duplicate: boolean }>(
         r,
       );
       adopt(result.state);
-      retry.current = null;
+      pendingCommands.current.delete(key);
       setMessage(result.duplicate ? "Redan registrerat i hushållet." : success);
       return true;
     } catch (e) {
@@ -165,45 +180,53 @@ export function Everyday({
       setBusy(false);
     }
   }
-  const mealContext: ScoreContext = {
-    ...context,
-    likesByProfile: {},
-    dislikesByProfile: {},
-    recentDishIds: state.meals.slice(-4).map((m) => m.dishId),
-    recentProteinTags: [],
-  };
-  const seenVotes = new Set<string>();
-  for (const v of state.votes ?? []) {
-    const k = v.profileId + "|" + v.dishId;
-    if (seenVotes.has(k)) continue;
-    seenVotes.add(k);
-    if (v.reaction === "like")
-      (mealContext.likesByProfile[v.profileId] ??= []).push(v.dishId);
-    if (v.reaction === "dislike")
-      (mealContext.dislikesByProfile[v.profileId] ??= []).push(v.dishId);
-  }
-  const day = localDay(),
-    options = dinners(
+  const day = localDay();
+  const horizon = useMemo(() => shoppingHorizon(state, day), [state, day]);
+  const predictions = useMemo(
+    () => forecasts(state, day, horizon),
+    [state, day, horizon],
+  );
+  const estimated = useMemo(
+    () => ({ ...state, stock: estimatedStock(state.stock, predictions, day) }),
+    [state, predictions, day],
+  );
+  const offers = market?.offers ?? noOffers;
+  const options = useMemo(() => {
+    const mealContext: ScoreContext = {
+      ...context,
+      likesByProfile: {},
+      dislikesByProfile: {},
+      recentDishIds: estimated.meals.slice(-4).map((m) => m.dishId),
+      recentProteinTags: [],
+    };
+    const seenVotes = new Set<string>();
+    for (const v of estimated.votes ?? []) {
+      const k = v.profileId + "|" + v.dishId;
+      if (seenVotes.has(k)) continue;
+      seenVotes.add(k);
+      if (v.reaction === "like")
+        (mealContext.likesByProfile[v.profileId] ??= []).push(v.dishId);
+      if (v.reaction === "dislike")
+        (mealContext.dislikesByProfile[v.profileId] ??= []).push(v.dishId);
+    }
+    return dinners(
       dishes,
       {
         ...household,
-        preferences: { ...household.preferences, ...state.restrictions },
+        preferences: { ...household.preferences, ...estimated.restrictions },
       },
       mealContext,
-      state,
+      estimated,
       day,
-    ),
-    chosen = options.find((o) => o.dish.id === state.choice) ?? options[0];
-  const predictions = forecasts(state, day);
-  const estimated = { ...state, stock: state.stock.map((s) => ({ ...s })) };
-  for (const p of predictions.filter((p) => p.rate)) {
-    const batches = estimated.stock.filter((s) => keyOf(s) === keyOf(p)),
-      sum = batches.reduce((v, s) => v + s.amount, 0);
-    if (sum > p.estimate) for (const s of batches) s.amount *= p.estimate / sum;
-  }
+      offers,
+    );
+  }, [context, dishes, household, estimated, day, offers]);
+  const chosen = options.find((o) => o.dish.id === state.choice) ?? options[0];
   const needs = plannedNeeds(
     netNeeds(chosen?.dish, chosen?.leftovers ?? false, estimated, day),
     predictions,
+    chosen && !chosen.leftovers ? chosen.dish.ingredients : [],
+    horizon,
   );
   const activeNeeds = needs.filter((n) => !state.checked.includes(keyOf(n)));
   const own = state.receipts.flatMap((r) => {
@@ -238,7 +261,6 @@ export function Everyday({
           }) as Offer,
       );
   });
-  const offers = market?.offers ?? [];
   const plan = basket(
     activeNeeds,
     [
@@ -254,7 +276,10 @@ export function Everyday({
     state.settings,
     day,
   );
-  const advice = stockUp(state, offers, activeNeeds, day);
+  const advice =
+    tab === "Handla"
+      ? stockUp(state, offers, activeNeeds, day, predictions, plan.items)
+      : [];
   const deals = offers
     .filter(
       (o) =>
@@ -480,7 +505,7 @@ export function Everyday({
                 <h2>Inköpslista</h2>
                 <p>
                   {chosen?.dish.title ?? "Hushållets varor"} · även beräknade
-                  behov inom {shoppingHorizon(state)} dagar.
+                  behov inom {horizon} dagar.
                 </p>
                 {needs.length === 0 && (
                   <p>Inget att köpa enligt hushållets uppgifter.</p>
@@ -827,14 +852,12 @@ export function Everyday({
                 Kvitton fyller på. Registrerade middagar och era rättelser
                 uppdaterar mängderna.
               </p>
-              {state.leftovers
-                .filter((l) => l.portions > 0)
-                .map((l, i) => (
-                  <p key={i}>
-                    Rester · {dishes.find((d) => d.id === l.dishId)?.title} ·{" "}
-                    {l.portions} portioner från {l.day}
-                  </p>
-                ))}
+              {availableLeftovers(state, undefined, day).map((l, i) => (
+                <p key={i}>
+                  Rester · {dishes.find((d) => d.id === l.dishId)?.title} ·{" "}
+                  {l.portions} portioner från {l.day}
+                </p>
+              ))}
               {!state.stock.length && <p>Inga varor registrerade ännu.</p>}
               {state.stock.map((s, i) => (
                 <div className="line" key={i}>

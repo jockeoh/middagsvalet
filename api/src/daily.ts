@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   anchor,
+  availableLeftovers,
   foodName,
   cleanName,
-  daysBetween,
   eligibleDish,
   emptyDay,
   keyOf,
@@ -129,7 +129,26 @@ function consume(batches: Stock[], amount: number) {
     if (amount <= 0) break;
   }
 }
-function fingerprint(r: Receipt) {
+function applyPurchase(state: DailyState, receipt: Receipt) {
+  for (const line of receipt.lines) {
+    const item = { name: foodName(line.name), amount: line.pack * line.count, unit: line.unit };
+    let alreadyCounted = false;
+    for (const observation of state.anchors ?? []) {
+      if (observation.day <= receipt.day || keyOf(observation) !== keyOf(item)) continue;
+      // A count supersedes earlier purchases in that location. Counts of other places
+      // kept a household-wide total that was still missing this late receipt.
+      if (!observation.place || observation.place === line.place) {
+        alreadyCounted = true;
+        break;
+      }
+      observation.amount += item.amount;
+    }
+    if (alreadyCounted) continue;
+    addStock(state, item, line.place, receipt.day, shiftDay(receipt.day, shelfDays(line.place)));
+    state.checked = state.checked.filter((k) => k !== keyOf(item));
+  }
+}
+function fingerprint(r: Receipt, byContents = false) {
   const rows = r.lines
     .map((l) => [cleanName(l.name), l.count, l.pack, l.unit, l.paid].join("|"))
     .sort();
@@ -138,7 +157,7 @@ function fingerprint(r: Receipt) {
       JSON.stringify([
         cleanName(r.store),
         r.day,
-        r.reference ? cleanName(r.reference) : rows,
+        !byContents && r.reference ? cleanName(r.reference) : rows,
       ]),
     )
     .digest("hex");
@@ -212,30 +231,26 @@ export function dailyRouter(dishes: () => Dish[]): Router {
               .get(householdId, id)
           )
             return { state, duplicate: true };
+          let duplicate = false;
           if (a.type === "receipt") {
             const r = a.receipt;
-            const fp = fingerprint(r);
-            if (
-              !db
-                .prepare("INSERT OR IGNORE INTO daily_receipts VALUES (?,?)")
-                .run(householdId, fp).changes
-            )
+            if (!db.prepare("INSERT OR IGNORE INTO daily_receipts VALUES (?,?)")
+              .run(householdId, fingerprint(r)).changes)
               return { state, duplicate: true };
-            state.receipts.push(r);
-            for (const l of r.lines) {
-              const n = {
-                name: foodName(l.name),
-                amount: l.pack * l.count,
-                unit: l.unit,
-              };
-              addStock(
-                state,
-                n,
-                l.place,
-                r.day,
-                shiftDay(r.day, shelfDays(l.place)),
-              );
-              state.checked = state.checked.filter((k) => k !== keyOf(n));
+
+            // A second phone may read the same receipt without capturing its number.
+            const contents = fingerprint(r, true);
+            const previous = state.receipts.find((seen) =>
+              (!r.reference || !seen.reference) && seen.day === r.day &&
+              cleanName(seen.store) === cleanName(r.store) && fingerprint(seen, true) === contents
+            );
+            if (previous) {
+              if (!r.reference) return { state, duplicate: true };
+              previous.reference = r.reference;
+              duplicate = true;
+            } else {
+              state.receipts.push(r);
+              applyPurchase(state, r);
             }
           } else {
             if (version !== state.version)
@@ -251,13 +266,14 @@ export function dailyRouter(dishes: () => Dish[]): Router {
               const total = state.stock
                 .filter((s) => keyOf(s) === keyOf(a.item))
                 .reduce((v, s) => v + s.amount, 0);
-              (state.anchors ??= []).push(
-                anchor(
+              (state.anchors ??= []).push({
+                ...anchor(
                   state,
                   { ...a.item, name: foodName(a.item.name), amount: total },
                   today,
                 ),
-              );
+                place: a.place,
+              });
             }
             if (a.type === "freeze") {
               const batches = state.stock.filter(
@@ -333,14 +349,16 @@ export function dailyRouter(dishes: () => Dish[]): Router {
                     });
                 }
                 if (a.kind === "leftover") {
-                  const l = state.leftovers.find(
-                    (l) =>
-                      l.dishId === a.dishId &&
-                      l.portions >= 2 &&
-                      daysBetween(l.day, today) <= 2,
-                  );
-                  if (!l) throw new Error("Det finns inte två portioner kvar.");
-                  l.portions -= 2;
+                  const batches = availableLeftovers(state, a.dishId, today);
+                  if (batches.reduce((sum, b) => sum + b.portions, 0) < 2)
+                    throw new Error("Det finns inte två portioner kvar.");
+                  let remaining = 2;
+                  for (const batch of batches) {
+                    const take = Math.min(remaining, batch.portions);
+                    batch.portions -= take;
+                    remaining -= take;
+                    if (!remaining) break;
+                  }
                 }
                 state.meals.push({
                   day: today,
@@ -362,7 +380,7 @@ export function dailyRouter(dishes: () => Dish[]): Router {
           db.prepare(
             "INSERT INTO daily_households VALUES (?,?) ON CONFLICT(householdId) DO UPDATE SET state=excluded.state",
           ).run(householdId, JSON.stringify(state));
-          return { state, duplicate: false };
+          return { state, duplicate };
         })
         .immediate();
       res.json({ ...result, state: view(householdId, result.state) });

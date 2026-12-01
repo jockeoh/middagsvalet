@@ -12,8 +12,18 @@ export type DraftReceipt = Omit<Receipt, "lines"> & {
   lines: DraftLine[];
   notice: string;
 };
-const number = (s: string) => Number(s.replace(/\s+/g, "").replace(",", "."));
-const amountEnd = /\s+(-?\d+(?:[.,]\d{2}))\s*(?:kr|SEK)?\s*$/i;
+function number(s: string) {
+  const normalized = s.replace(/\s+/g, "").replace("−", "-").replace(",", ".");
+  return normalized.endsWith("-") ? -Number(normalized.slice(0, -1)) : Number(normalized);
+}
+const amountEnd =
+  /(?:^|\s)([-−]?(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)[.,]\d{2}[-−]?)\s*(?:kr|SEK)?\s*$/i;
+const packSize = /(?:^|\s)(\d+(?:[,.]\d+)?)\s*(kg|hg|g|dl|cl|ml|l|st)\b/i;
+const multiSize =
+  /(?:^|\s)(\d+)\s*[x×*]\s*(\d+(?:[,.]\d+)?)\s*(kg|hg|g|dl|cl|ml|l|st)\b/i;
+const referenceField =
+  /\bkvitto(?:nummer|[ \t]*nr\.?|[ \t]*#|(?=[ \t]+\d))[ \t]*[:#]?[ \t]*([a-z\d][a-z\d./:-]{1,59})/i;
+const dateOrTime = /^(?:\d{2,4}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}:\d{2}(?::\d{2})?)$/;
 const ignore =
   /^(?:pant|avrundning|summa|del.?summa|sub.?total|totalt?|att betala|betalt|betalning|kort|växel|kontant|moms|netto|brutto|visa|mastercard|swish|kassa|kvitto|org\.?\s*nr|transaktion|bonuspoäng|sparat|varav|tel\b|datum|saldo|medlemsnr|erhållet|tillbaka|change|total|tillgodo|bankkort|terminal|köp medges)/i;
 export function parseReceipt(text: string): DraftReceipt {
@@ -31,24 +41,25 @@ export function parseReceipt(text: string): DraftReceipt {
         )
         ?.slice(0, 100) ?? "",
     day: text.match(/\b(20\d\d-\d\d-\d\d)\b/)?.[1] ?? localDay(),
-    reference:
-      text.match(
-        /(?:kvitto(?:nummer|nr|\s*#)|kvitto\s*nr\.?|kvitto(?=\s+\d))\s*[:#]?\s*([a-z\d-]{2,30})/i,
-      )?.[1] ?? "",
+    reference: "",
     lines: [],
     notice: "",
   };
   let pendingName = "";
   for (const raw of rows) {
+    if (!draft.reference) {
+      const candidate = raw.match(referenceField)?.[1];
+      if (candidate && !dateOrTime.test(candidate)) draft.reference = candidate;
+    }
     const amt = raw.match(amountEnd);
     if (
-      /rabatt|kupong|kampanjavdrag|medlemsavdrag|avdrag/i.test(raw) ||
+      /rabatt|kupong|avdrag|\b(?:retur|makulering|makulera[dt])\b/i.test(raw) ||
       (amt && number(amt[1]) < 0)
     ) {
       draft.notice =
         "Rabatt eller retur finns på kvittot. Kontrollera nettobeloppen på berörda rader.";
       for (const l of draft.lines) {
-        l.review = "Kontrollera rabatten";
+        l.review = "Kontrollera rabatt eller retur";
         l.selected = false;
       }
       pendingName = "";
@@ -64,10 +75,10 @@ export function parseReceipt(text: string): DraftReceipt {
     }
     let label = raw.slice(0, amt.index).trim();
     const weight = label.match(
-      /(\d+[,.]?\d*)\s*(kg|hg|g)\s*(?:[x×@aà]|á)\s*\d+[,.]?\d*\s*(?:kr\s*)?\/\s*(?:kg|hg|g)/i,
+      /(\d+[,.]?\d*)\s*(kg|hg|g)\s*[x×*@aàá]\s*\d+[,.]?\d*\s*(?:kr\s*)?\/\s*(?:kg|hg|g)/i,
     );
     const multi = label.match(
-      /(\d+)\s*(?:st\s*)?[x×@àá]\s*\d+[,.]\d{2}(?:\s*kr(?:\/st)?)?/i,
+      /(?:^|\s)(\d+)\s*(?:st\s*)?[x×*@aàá]\s*\d+[,.]\d{2}(?!\d|\s*(?:kg|hg|g|dl|cl|ml|l|st)\b)(?:\s*kr(?:\/st)?)?/i,
     );
     let count = multi ? Number(multi[1]) : 1;
     if (multi) label = label.replace(multi[0], "");
@@ -75,21 +86,27 @@ export function parseReceipt(text: string): DraftReceipt {
       label = label.replace(weight[0], "");
       count = 1;
     }
-    label = (label.trim() || pendingName).trim();
+    const precedingName = pendingName;
     pendingName = "";
-    const packed = label.match(
-      /(?:\s|^)(\d+(?:[,.]\d+)?)\s*(kg|hg|g|dl|cl|ml|l|st)\b/i,
-    );
+    label = label.trim() || precedingName;
+    const multipack = label.match(multiSize);
+    if (multipack) count *= Number(multipack[1]);
+    const packed = label.match(packSize);
     const size = weight ?? packed;
-    const n = size
-      ? quantity({ name: label, amount: number(size[1]), unit: size[2] })
+    const packAmount = multipack ? multipack[2] : size?.[1];
+    const unit = multipack ? multipack[3] : size?.[2];
+    const n = packAmount && unit
+      ? quantity({ name: label, amount: number(packAmount), unit })
       : { amount: 1, unit: "st" };
-    if (packed) label = label.replace(packed[0], "").trim();
-    const name = cleanName(label).replace(/^[*\s]+|[*\s]+$/g, "");
+    if (multipack) label = label.replace(multipack[0], "").trim();
+    else if (packed) label = label.replace(packed[0], "").trim();
+    const name = cleanName(label || precedingName).replace(/^[*\s]+|[*\s]+$/g, "");
     if (!name || !/[\p{L}]/u.test(name) || ignore.test(name)) continue;
-    const review =
-      draft.notice ||
-      (!size ? "Ange förpackningsstorlek eller bekräfta styckvara." : "");
+    let review = draft.notice;
+    if (!review && !packAmount)
+      review = "Ange förpackningsstorlek eller bekräfta styckvara.";
+    if (!review && /\d+[,.]\d{2}|\d\s*(?:st\b|[x×*@])|[x×*@]\s*\d/i.test(label))
+      review = "Kontrollera antal och förpackningsstorlek.";
     draft.lines.push({
       name,
       count,

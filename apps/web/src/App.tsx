@@ -68,7 +68,7 @@ export function App() {
   const [selectedCuisines, setSelectedCuisines] = useState<string[]>(["italienskt", "asiatiskt"]);
   const [selectedProteins, setSelectedProteins] = useState<string[]>(["kyckling", "vegetariskt"]);
   const [selectedMood, setSelectedMood] = useState<string[]>(["fresh", "budget"]);
-  const [avoidIngredients,setAvoidIngredients]=useState<string[]>([]);
+  const [avoidIngredientsText, setAvoidIngredientsText] = useState("");
   const [selectedAvoid, setSelectedAvoid] = useState<string[]>([]);
   const [maxTime, setMaxTime] = useState<15 | 30 | 45>(30);
   const [dinnersPerWeek, setDinnersPerWeek] = useState<3 | 4 | 5 | 6 | 7>(5);
@@ -91,6 +91,7 @@ export function App() {
   const [menu, setMenu] = useState<WeeklyMenu | null>(null);
   const [swapQueues, setSwapQueues] = useState<Record<number, WeeklyMenu["dinners"]>>({});
   const [swappingDayIndex, setSwappingDayIndex] = useState<number | null>(null);
+  const [unavailableSwapDay, setUnavailableSwapDay] = useState<number | null>(null);
   const [shoppingList, setShoppingList] = useState<ShoppingList | null>(null);
   const [pendingReviewDishes, setPendingReviewDishes] = useState<PendingReviewDish[]>([]);
   const [reviewEdits, setReviewEdits] = useState<
@@ -106,7 +107,7 @@ export function App() {
     setSelectedCuisines(household.preferences.cuisines);
     setSelectedProteins(household.preferences.proteins);
     setSelectedAvoid(household.preferences.avoidAllergens);
-    setAvoidIngredients(household.preferences.avoidIngredients);
+    setAvoidIngredientsText(household.preferences.avoidIngredients.join("\n"));
     setStep("today");
     setSelectedMood(household.preferences.moodTags);
     setMaxTime(household.preferences.maxTimeMinutes);
@@ -181,7 +182,7 @@ export function App() {
       cuisines: selectedCuisines,
       proteins: selectedProteins,
       avoidAllergens: selectedAvoid,
-      avoidIngredients,
+      avoidIngredients: [...new Set(avoidIngredientsText.split("\n").map((row) => row.trim()).filter(Boolean))],
       maxTimeMinutes: maxTime,
       dinnersPerWeek,
       moodTags: selectedMood,
@@ -341,6 +342,7 @@ export function App() {
       const nextMenu = await generateMenu({ household, context });
       setMenu(nextMenu);
       setSwapQueues({});
+      setUnavailableSwapDay(null);
       setStep("menu");
     } catch (err) {
       setError((err as Error).message);
@@ -408,6 +410,8 @@ export function App() {
 
   const handleSmartSwap = async (dayIndex: number) => {
     if (!menu) return;
+    setUnavailableSwapDay(null);
+    setError(null);
 
     const queue = swapQueues[dayIndex] ?? [];
     const validQueued = queue.filter((candidate) => isValidSwapCandidate(menu, dayIndex, candidate));
@@ -427,11 +431,16 @@ export function App() {
         context,
         limit: 5,
       });
-      if (result.candidates.length === 0) return;
+      if (result.candidates.length === 0) {
+        setUnavailableSwapDay(dayIndex);
+        return;
+      }
 
       const [next, ...rest] = result.candidates;
       applySwapCandidate(dayIndex, next);
       setQueueForDay(dayIndex, rest);
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setSwappingDayIndex(null);
     }
@@ -734,6 +743,15 @@ export function App() {
                 ))}
               </div>
 
+              <label>
+                Ingredienser att undvika (en per rad)
+                <textarea
+                  rows={3}
+                  value={avoidIngredientsText}
+                  onChange={(e) => setAvoidIngredientsText(e.target.value)}
+                />
+              </label>
+
               <div className="chip-block">
                 <p>Känsla</p>
                 {moodTags.map((item) => (
@@ -807,6 +825,13 @@ export function App() {
           {step === "menu" && menu && (
             <section className="panel">
               <h2>Veckomeny</h2>
+              {menu.dinners.length < dinnersPerWeek && (
+                <p role="status">
+                  {menu.dinners.length === 0
+                    ? "Ingen rätt passar hushållets inställningar just nu."
+                    : `Det finns passande rätter för ${menu.dinners.length} av ${dinnersPerWeek} middagar.`}
+                </p>
+              )}
               {menu.dinners.map((day) => (
                 <article key={day.dayIndex} className="menu-item">
                   <div>
@@ -831,10 +856,13 @@ export function App() {
                     >
                       Byt rätt
                     </button>
+                    {unavailableSwapDay === day.dayIndex && (
+                      <small role="status">Ingen annan rätt passar för den här dagen.</small>
+                    )}
                   </div>
                 </article>
               ))}
-              <button className="cta" onClick={() => void handleBuildShoppingList()}>
+              <button className="cta" disabled={!menu.dinners.length} onClick={() => void handleBuildShoppingList()}>
                 Skapa inköpslista
               </button>
             </section>

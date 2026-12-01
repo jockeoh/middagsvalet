@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 
-import { localDay } from "@middagsvalet/shared";
+import { forecasts, localDay, shiftDay } from "@middagsvalet/shared";
 
 const dir = mkdtempSync(join(tmpdir(), "middagsvalet-test-")),
   file = join(dir, "test.db");
@@ -241,6 +241,48 @@ test("två medlemmar delar inköp och måltider, utomstående avvisas, omförsö
       .status,
     403,
   );
+});
+
+test("kvitton med och utan nummer, historiska köp och enstaka restportioner", async () => {
+  const { data: { token } } = await call("/api/auth/register", null, {
+    email: "avstamning@example.invalid", displayName: "Test", password: "syntetiskt-test",
+  });
+  const { data: { householdId } } = await call("/api/households", token, { name: "Avstämning" });
+  const path = "/api/households/" + householdId + "/daily";
+  let state = (await call(path, token)).data;
+  const submit = async (action) => {
+    const result = await call(path, token, { action, version: state.version, id: randomUUID() });
+    assert.equal(result.status, 200);
+    state = result.data.state;
+    return result.data.duplicate;
+  };
+  const today = localDay();
+  const rice = {name: "ris", unit: "g", amount: 50};
+  const scan = {
+    day: shiftDay(today, -1), store: "Butiken", reference: "",
+    lines: [{name: rice.name, unit: "g", count: 1, pack: 1000, place: "Skafferi", paid: 3500}],
+  };
+  await submit({type: "stock", item: rice, place: "Skafferi", until: ""});
+  assert.equal(await submit({type: "receipt", receipt: scan}), false);
+  assert.equal(await submit({type: "receipt", receipt: {...scan, reference: "001"}}), true);
+  assert.equal(await submit({type: "receipt", receipt: {...scan, reference: "002"}}), false);
+  assert.equal(await submit({type: "receipt", receipt: scan}), true);
+  assert.deepEqual(state.receipts.map(r => r.reference), ["001", "002"]);
+  assert.equal(state.stock.find(s => s.name === "ris").amount, 50);
+  const second = {...scan, day: today, reference: "003"};
+  await submit({type: "receipt", receipt: second});
+  assert.equal(await submit({type: "receipt", receipt: {...second, reference: ""}}), true);
+  assert.equal(state.stock.filter(s => s.name === "ris").reduce((sum, s) => sum + s.amount, 0), 1050);
+  const frozen = {...scan, reference: "004", lines: [{...scan.lines[0], place: "Frys"}]};
+  await submit({type: "receipt", receipt: frozen});
+  assert.equal(state.stock.find(s => s.place === "Frys").amount, 1000);
+  assert.equal(state.anchors.at(-1).amount, 1050);
+  assert.equal(forecasts(state, today).find(f => f.name === "ris").estimate, 2050);
+  const meal = {type: "meal", dishId: "vardag-omelett", kind: "cooked", extra: 1};
+  await submit(meal);
+  await submit(meal);
+  await submit({...meal, kind: "leftover", extra: 0});
+  assert.equal(state.leftovers.length, 0);
 });
 
 test("prisavbrott lämnar senaste observation tillgänglig med datum", async () => {

@@ -13,6 +13,14 @@ const ore = (n: unknown) =>
   typeof n === "number" && Number.isFinite(n) && n > 0
     ? Math.round(n * 100)
     : null;
+function isDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\d$/.test(value))
+    return false;
+  const date = new Date(value);
+  return (
+    Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+  );
+}
 export function readOffers(
   data: { product?: Json; currentPrices?: Json[] },
   id: number,
@@ -34,7 +42,7 @@ export function readOffers(
       !store ||
       r.isOnline !== false ||
       !ore(r.price) ||
-      !/^\d{4}-\d\d-\d\d$/.test(String(r.date))
+      !isDay(r.date)
     )
       return [];
     const name = String(r.name ?? p.name ?? "").trim(),
@@ -53,22 +61,34 @@ export function readOffers(
         })
       : null;
     const terms = String(r.offerText ?? "").trim();
-    const multi = terms.match(/(\d+)\s*(?:st\s*)?för\s*(\d+(?:[.,]\d{1,2})?)/i);
-    const limit = terms.match(/max\s*(\d+)\s*(?:st|förp)/i);
+    const bundleClause =
+      /(\d+)\s*(?:st\s*)?för\s*(\d+(?:[.,]\d{1,2})?)\s*(?:kr)?/i;
+    const limitClause = /max\s*(\d+)\s*(?:st|förp)\s*(?:per köp|\/köp)?/i;
+    const priceClause = /(\d+(?:[.,]\d{1,2})?)\s*(?:kr\s*\/\s*st|kr|:-)/i;
+    const multi = terms.match(bundleClause);
+    const limit = terms.match(limitClause);
+    const withoutBundle = terms.replace(bundleClause, "");
+    const explicitPrice = withoutBundle.match(priceClause);
     const member = /medlem|klubbpris|willys plus|stammis/i.test(terms);
     const deal = r.isOffer === 1 || r.isOffer === true;
-    // Only calculate when every clause is understood. A mix-and-match group can be filled with identical packs.
-    const residue = terms
+    // Consume only the price and limit levels this model can represent.
+    const residue = withoutBundle
       .replace(/välj\s*&\s*blanda!?/gi, "")
-      .replace(/\d+\s*(st\s*)?för\s*\d+([.,]\d{1,2})?\s*(kr)?/gi, "")
-      .replace(/\d+([.,]\d{1,2})?\s*(kr\s*\/\s*st|kr|:-)/gi, "")
+      .replace(priceClause, "")
       .replace(/medlemspris|klubbpris|willys plus|stammispris/gi, "")
-      .replace(/max\s*\d+\s*(st|förp)\s*(per köp|\/köp)?/gi, "")
+      .replace(limitClause, "")
       .replace(/[\s().,!:-]+/g, "");
     const count = multi ? Number(multi[1]) : 1;
     const price = multi
       ? Math.round(Number(multi[2].replace(",", ".")) * 100)
       : ore(r.price)!;
+    const stated = explicitPrice
+      ? Math.round(Number(explicitPrice[1].replace(",", ".")) * 100)
+      : null;
+    const regular = deal ? ore(r.regularPrice) : ore(r.price);
+    const conflictingPrice =
+      stated !== null && stated !== Math.round(price / count) &&
+      !(multi && stated === regular);
     return [
       {
         store: store.id,
@@ -77,7 +97,7 @@ export function readOffers(
         brand,
         pack: pack?.amount ?? 0,
         unit: (pack?.unit ?? "st") as Unit,
-        regular: deal ? ore(r.regularPrice) : ore(r.price),
+        regular,
         price,
         bundle: count,
         limit: limit ? Number(limit[1]) : null,
@@ -87,10 +107,11 @@ export function readOffers(
         uncertain:
           !pack ||
           !!residue ||
+          conflictingPrice ||
           count < 1 ||
           price <= 0 ||
-          (deal && (!terms || !r.validTo)),
-        day: String(r.date),
+          (deal && (!terms || !isDay(r.validTo))),
+        day: r.date,
         until: String(r.validTo ?? ""),
         source: base + "/produkt/" + id,
       },
