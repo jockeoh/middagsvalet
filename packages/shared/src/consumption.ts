@@ -2,12 +2,14 @@ import {
   cleanName,
   daysBetween,
   keyOf,
+  netNeeds,
   quantity,
   shiftDay,
   type DailyState,
   type Need,
   type Place,
 } from "./everyday";
+import type { Dish } from "./types";
 
 // Only remove a known retail brand from an otherwise unchanged food name.
 export function foodName(name: string) {
@@ -291,4 +293,30 @@ export function plannedNeeds(
     else result.push(quantity({ name: p.name, unit: p.unit, amount }));
   }
   return result;
+}
+
+export function dinnerShoppingNeeds(
+  dish: Dish | undefined,
+  leftovers: boolean,
+  state: DailyState,
+  day: string,
+  predictions: Forecast[],
+  horizon: number,
+  extra = 0,
+) {
+  const meal = dish && !leftovers
+    ? {
+        ...dish,
+        ingredients: dish.ingredients.map((i) => ({
+          ...i,
+          amount: (i.amount * (2 + extra)) / 2,
+        })),
+      }
+    : undefined;
+  return plannedNeeds(
+    netNeeds(meal, leftovers, state, day),
+    predictions,
+    meal?.ingredients ?? [],
+    horizon,
+  );
 }
