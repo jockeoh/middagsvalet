@@ -155,6 +155,21 @@ describe("middag från lager och tillgängliga kampanjer", () => {
     );
     expect(netNeeds(alternatives[1], false, state, day)[0].amount).toBe(500);
   });
+  it("räknar registrerad måltid även när kvittot läggs in i efterhand utan inlärd takt", () => {
+    const state = emptyDay();
+    state.used = [{ name: "broccoli", unit: "g", amount: 400, day }];
+    state.receipts = [{
+      store: "Willys", day: "2026-11-30", reference: "",
+      lines: [{ name: "broccoli", unit: "g", count: 1, pack: 1000, place: "Kyl", paid: 2990 }],
+    }];
+    state.stock = [{ name: "broccoli", unit: "g", amount: 1000, place: "Kyl", updated: "2026-11-30", until: "2026-12-04" }];
+    const predictions = forecasts(state, day);
+    expect(predictions[0]).toMatchObject({ estimate: 600, rate: 0 });
+    const effective = { ...state, stock: estimatedStock(state.stock, predictions, day) };
+    expect(effective.stock[0].amount).toBe(600);
+    expect(netNeeds(meal("c", "broccoli", 800), false, effective, day)).toEqual([{ name: "broccoli", unit: "g", amount: 200 }]);
+    expect(state.stock[0].amount).toBe(1000);
+  });
 });
 
 describe("merkostnad när hushållet bunkrar", () => {
