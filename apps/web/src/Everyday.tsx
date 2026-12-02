@@ -6,6 +6,7 @@ import {
   current,
   shoppingHorizon,
   daysBetween,
+  dinnerShoppingNeeds,
   dinners,
   eachPrice,
   emptyDay,
@@ -14,9 +15,7 @@ import {
   keyOf,
   localDay,
   money,
-  netNeeds,
   packCost,
-  plannedNeeds,
   qty,
   shiftDay,
   stockUp,
@@ -222,11 +221,14 @@ export function Everyday({
     );
   }, [context, dishes, household, estimated, day, offers]);
   const chosen = options.find((o) => o.dish.id === state.choice) ?? options[0];
-  const needs = plannedNeeds(
-    netNeeds(chosen?.dish, chosen?.leftovers ?? false, estimated, day),
+  const needs = dinnerShoppingNeeds(
+    chosen?.dish,
+    chosen?.leftovers ?? false,
+    estimated,
+    day,
     predictions,
-    chosen && !chosen.leftovers ? chosen.dish.ingredients : [],
     horizon,
+    left,
   );
   const activeNeeds = needs.filter((n) => !state.checked.includes(keyOf(n)));
   const own = state.receipts.flatMap((r) => {
@@ -408,7 +410,9 @@ export function Everyday({
                         min="0"
                         max="20"
                         value={left}
-                        onChange={(e) => setLeft(Number(e.target.value))}
+                        onChange={(e) =>
+                          setLeft(Math.min(20, Math.max(0, Math.trunc(Number(e.target.value)))))
+                        }
                       />
                     </label>
                   )}
