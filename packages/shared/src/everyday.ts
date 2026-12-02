@@ -181,7 +181,7 @@ export function estimatedStock(
   day: string,
 ): Stock[] {
   const remaining = new Map(
-    predictions.filter((p) => p.rate > 0).map((p) => [keyOf(p), p.estimate]),
+    predictions.map((p) => [keyOf(p), p.estimate]),
   );
   // Earlier batches are consumed first. Allocate what remains to the freshest batches.
   const usable = stock
